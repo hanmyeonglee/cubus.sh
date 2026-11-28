@@ -249,9 +249,11 @@ services:
       ADMIN_BIND_CIDR: "172.31.0.0/24"
       DOCKER_SOCKET: "/var/run/docker.sock"
       ALLOWED_SERVICE: "admin"
+      HOST_NET_METRICS_FILE: "/host/telemetry/network.json"
     volumes:
       - ${DOCKER_SOCK:-/var/run/docker.sock}:/var/run/docker.sock:ro
       - /etc/os-release:/host/etc/os-release:ro
+      - ${HOST_TELEMETRY_DIR:-./infra/ops-agent/empty-telemetry}:/host/telemetry:ro
     deploy:
       resources:
         reservations:

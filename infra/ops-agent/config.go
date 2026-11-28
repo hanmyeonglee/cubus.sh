@@ -24,16 +24,17 @@ const (
 )
 
 type Config struct {
-	AdminPort         int
-	AdminBindCIDR     *netip.Prefix
-	DockerSocket      string
-	ComposeProject    string
-	AdminNetworkName  string
-	AllowedService    string
-	SampleInterval    time.Duration
-	RingCapacity      int
-	HostOSReleasePath string
-	DevLoopbackToken  string
+	AdminPort          int
+	AdminBindCIDR      *netip.Prefix
+	DockerSocket       string
+	ComposeProject     string
+	AdminNetworkName   string
+	AllowedService     string
+	SampleInterval     time.Duration
+	RingCapacity       int
+	HostOSReleasePath  string
+	HostNetMetricsFile string
+	DevLoopbackToken   string
 }
 
 func (c Config) LogValue() slog.Value {
@@ -49,6 +50,7 @@ func (c Config) LogValue() slog.Value {
 		slog.String("allowed_service", c.AllowedService),
 		slog.Duration("sample_interval", c.SampleInterval),
 		slog.Int("ring_capacity", c.RingCapacity),
+		slog.String("host_net_metrics_file", c.HostNetMetricsFile),
 		slog.Bool("dev_loopback_token_set", c.DevLoopbackToken != ""),
 	)
 }
@@ -59,15 +61,16 @@ func LoadConfigFromEnv() (Config, error) {
 
 func loadConfig(getenv func(string) string) (Config, error) {
 	cfg := Config{
-		AdminPort:         defaultAdminPort,
-		DockerSocket:      envOrDefault(getenv, "DOCKER_SOCKET", defaultDockerSocket),
-		ComposeProject:    strings.TrimSpace(getenv("COMPOSE_PROJECT")),
-		AdminNetworkName:  strings.TrimSpace(getenv("ADMIN_NETWORK_NAME")),
-		AllowedService:    envOrDefault(getenv, "ALLOWED_SERVICE", defaultAllowedService),
-		SampleInterval:    defaultSampleInterval,
-		RingCapacity:      defaultRingCapacity,
-		HostOSReleasePath: envOrDefault(getenv, "HOST_OS_RELEASE_PATH", defaultHostOSRelease),
-		DevLoopbackToken:  strings.TrimSpace(getenv("DEV_LOOPBACK_TOKEN")),
+		AdminPort:          defaultAdminPort,
+		DockerSocket:       envOrDefault(getenv, "DOCKER_SOCKET", defaultDockerSocket),
+		ComposeProject:     strings.TrimSpace(getenv("COMPOSE_PROJECT")),
+		AdminNetworkName:   strings.TrimSpace(getenv("ADMIN_NETWORK_NAME")),
+		AllowedService:     envOrDefault(getenv, "ALLOWED_SERVICE", defaultAllowedService),
+		SampleInterval:     defaultSampleInterval,
+		RingCapacity:       defaultRingCapacity,
+		HostOSReleasePath:  envOrDefault(getenv, "HOST_OS_RELEASE_PATH", defaultHostOSRelease),
+		HostNetMetricsFile: strings.TrimSpace(getenv("HOST_NET_METRICS_FILE")),
+		DevLoopbackToken:   strings.TrimSpace(getenv("DEV_LOOPBACK_TOKEN")),
 	}
 
 	if rawPort := strings.TrimSpace(getenv("ADMIN_PORT")); rawPort != "" {

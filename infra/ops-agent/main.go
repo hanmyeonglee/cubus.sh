@@ -82,6 +82,7 @@ func run(logger *slog.Logger) error {
 
 	ring := NewMetricRing(cfg.RingCapacity)
 	collector := NewHostCollector(cfg.HostOSReleasePath, dockerCli.HostInfo, dockerCli.DiskUsage)
+	collector.SetHostNetMetricsFile(cfg.HostNetMetricsFile)
 	collector.PrimeCPUBaseline()
 	select {
 	case <-time.After(cpuBaselineDelay):
