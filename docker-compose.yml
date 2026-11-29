@@ -121,6 +121,30 @@ services:
       - db
       - admin
 
+  playlist:
+    extends:
+      file: ./sites/playlist/compose.service.yml
+      service: playlist
+    restart: unless-stopped
+    environment:
+      VIRTUAL_HOST: playlist.cubus.sh
+      VIRTUAL_PORT: "8080"
+      DB_BROKER_URL: "http://db-broker:8080/v1/database"
+      ADMIN_BIND_CIDR: "172.31.0.0/24"
+      ADMIN_ALLOW_CIDR: "172.31.0.2/32"
+    labels:
+      cubus.admin.port: "9090"
+      cubus.admin.name: "playlist"
+    depends_on:
+      db-broker:
+        condition: service_healthy
+    logging: *default-logging
+    networks:
+      - web
+      - web-external
+      - db
+      - admin
+
   admin:
     extends:
       file: ./sites/admin/compose.service.yml
@@ -298,4 +322,6 @@ networks:
 
 volumes:
   postgres-data:
+    driver: local
+  playlist-data:
     driver: local

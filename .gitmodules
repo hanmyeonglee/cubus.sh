@@ -13,3 +13,7 @@
 	path = sites/admin
 	url = https://github.com/hanmyeonglee/admin.cubus.sh.git
 	branch = main
+[submodule "sites/playlist"]
+	path = sites/playlist
+	url = https://github.com/hanmyeonglee/playlist.cubus.sh.git
+	branch = main
