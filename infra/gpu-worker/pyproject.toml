@@ -1,0 +1,45 @@
+[project]
+name = "cubus-gpu-worker"
+version = "0.1.0"
+description = "Centralized priority-queued single-resident 3GB VRAM GPU inference server for cubus.sh"
+requires-python = "==3.12.*"
+dependencies = [
+    "fastapi>=0.115.0,<1.0",
+    "uvicorn[standard]>=0.34.0,<1.0",
+    "pydantic>=2.10.0,<3.0",
+    "pillow>=11.1.0,<12.0",
+    "numpy>=2.1.0,<3.0",
+]
+
+[project.optional-dependencies]
+ml = [
+    "torch==2.7.1+cu126",
+    "transformers>=4.49.0,<6.0",
+    "safetensors>=0.5.2,<1.0",
+    "huggingface-hub>=0.28.0,<2.0",
+    "sentencepiece>=0.2.0,<1.0",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=8.3.4,<9.0",
+    "pytest-asyncio>=0.25.0,<1.0",
+    "httpx>=0.28.0,<1.0",
+]
+
+[tool.uv]
+package = false
+environments = ["sys_platform == 'linux' and platform_machine == 'x86_64'"]
+
+[tool.uv.sources]
+torch = { index = "pytorch-cu126" }
+
+[[tool.uv.index]]
+name = "pytorch-cu126"
+url = "https://download.pytorch.org/whl/cu126"
+explicit = true
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+asyncio_mode = "auto"
+testpaths = ["tests"]

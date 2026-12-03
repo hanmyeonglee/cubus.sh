@@ -17,3 +17,7 @@
 	path = sites/playlist
 	url = https://github.com/hanmyeonglee/playlist.cubus.sh.git
 	branch = main
+[submodule "sites/steam"]
+	path = sites/steam
+	url = https://github.com/hanmyeonglee/steam.cubus.sh.git
+	branch = main

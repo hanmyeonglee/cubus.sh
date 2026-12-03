@@ -83,6 +83,7 @@ services:
       VIRTUAL_HOST: choice.cubus.sh
       VIRTUAL_PORT: "8000"
       DB_BROKER_URL: "http://db-broker:8080/v1/database"
+      GPU_WORKER_URL: "http://gpu-worker:8080"
       ADMIN_BIND_CIDR: "172.31.0.0/24"
       ADMIN_ALLOW_CIDR: "172.31.0.2/32"
     labels:
@@ -91,10 +92,13 @@ services:
     depends_on:
       db-broker:
         condition: service_healthy
+      gpu-worker:
+        condition: service_healthy
     logging: *default-logging
     networks:
       - web
       - db
+      - gpu
       - admin
 
   artifact:
@@ -130,6 +134,7 @@ services:
       VIRTUAL_HOST: playlist.cubus.sh
       VIRTUAL_PORT: "8080"
       DB_BROKER_URL: "http://db-broker:8080/v1/database"
+      GPU_WORKER_URL: "http://gpu-worker:8080"
       ADMIN_BIND_CIDR: "172.31.0.0/24"
       ADMIN_ALLOW_CIDR: "172.31.0.2/32"
     labels:
@@ -138,11 +143,42 @@ services:
     depends_on:
       db-broker:
         condition: service_healthy
+      gpu-worker:
+        condition: service_healthy
     logging: *default-logging
     networks:
       - web
       - web-external
       - db
+      - gpu
+      - admin
+
+  steam:
+    extends:
+      file: ./sites/steam/compose.service.yml
+      service: steam
+    restart: unless-stopped
+    environment:
+      VIRTUAL_HOST: steam.cubus.sh
+      VIRTUAL_PORT: "8000"
+      DB_BROKER_URL: "http://db-broker:8080/v1/database"
+      GPU_WORKER_URL: "http://gpu-worker:8080"
+      ADMIN_BIND_CIDR: "172.31.0.0/24"
+      ADMIN_ALLOW_CIDR: "172.31.0.2/32"
+    labels:
+      cubus.admin.port: "9090"
+      cubus.admin.name: "steam"
+    depends_on:
+      db-broker:
+        condition: service_healthy
+      gpu-worker:
+        condition: service_healthy
+    logging: *default-logging
+    networks:
+      - web
+      - web-external
+      - db
+      - gpu
       - admin
 
   admin:
@@ -194,13 +230,15 @@ services:
       - tunnel
 
   postgres:
-    image: postgres:18.7-alpine3.24
+    build:
+      context: ./config
+      dockerfile: postgres.Dockerfile
     restart: unless-stopped
     command:
       - postgres
       - -c
       - max_connections=200
-    shm_size: 256m
+    shm_size: 512m
     stop_grace_period: 30s
     environment:
       POSTGRES_USER: postgres
@@ -258,6 +296,48 @@ services:
     networks:
       - db
 
+  gpu-worker:
+    build:
+      context: ./infra/gpu-worker
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    tmpfs:
+      - /tmp:rw,nosuid,nodev,noexec,mode=1777,size=512m
+    environment:
+      ADMIN_BIND_CIDR: "172.31.0.0/24"
+      ADMIN_ALLOW_CIDR: "172.31.0.2/32"
+    labels:
+      cubus.admin.port: "9090"
+      cubus.admin.name: "gpu-worker"
+    volumes:
+      - gpu-models:/data/models
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+    expose:
+      - "8080"
+      - "9090"
+    stop_grace_period: 20s
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "-o", "/dev/null", "http://127.0.0.1:8080/healthz"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 15s
+    logging: *default-logging
+    networks:
+      - gpu
+      - web-external
+      - admin
+
   ops-agent:
     build:
       context: ./infra/ops-agent
@@ -311,6 +391,9 @@ networks:
   db:
     driver: bridge
     internal: true
+  gpu:
+    driver: bridge
+    internal: true
   admin:
     driver: bridge
     internal: true
@@ -324,4 +407,6 @@ volumes:
   postgres-data:
     driver: local
   playlist-data:
+    driver: local
+  gpu-models:
     driver: local

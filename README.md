@@ -13,6 +13,7 @@ Each service owns its build, runtime, `.env`, and hardware requirements in its o
 | `choice.cubus.sh` | `choice` | [`sites/choice`](sites/choice) ([README](sites/choice/README.md)) |
 | `artifact.cubus.sh` | `artifact` | [`sites/artifact`](sites/artifact) ([README](sites/artifact/README.md)) |
 | `playlist.cubus.sh` | `playlist` | [`sites/playlist`](sites/playlist) ([README](sites/playlist/README.md)) |
+| `steam.cubus.sh` | `steam` | [`sites/steam`](sites/steam) ([README](sites/steam/README.md)) |
 | `admin.cubus.sh` | `admin` | [`sites/admin`](sites/admin) ([README](sites/admin/README.md)) |
 
 > `skunor-bot` and `simprob.cubus.sh` (`simprobs`) are **deprecated** and have been removed from this repository's submodules and Compose stack.
