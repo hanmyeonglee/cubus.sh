@@ -17,6 +17,7 @@ import hmac
 import ipaddress
 import json
 import logging
+import math
 import os
 import socket
 import sys
@@ -457,6 +458,137 @@ class _AdminGuardMiddleware:
         await self._app(scope, receive, send_with_security_headers)
 
 
+def _non_negative_int(value: Any) -> int:
+    if isinstance(value, bool):
+        return 0
+    if isinstance(value, int):
+        return max(0, value)
+    if isinstance(value, float) and math.isfinite(value):
+        return max(0, int(value))
+    return 0
+
+
+def _non_negative_float(value: Any) -> float:
+    if isinstance(value, bool):
+        return 0.0
+    if isinstance(value, (int, float)):
+        fval = float(value)
+        if math.isfinite(fval):
+            return max(0.0, fval)
+    return 0.0
+
+
+def _sanitize_json_value(value: Any) -> Any:
+    """Recursively replace non-finite floats with None so Starlette JSONResponse never raises."""
+    if isinstance(value, float):
+        return value if math.isfinite(value) else None
+    if isinstance(value, Mapping):
+        return {k: _sanitize_json_value(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_sanitize_json_value(item) for item in value]
+    if isinstance(value, tuple):
+        return [_sanitize_json_value(item) for item in value]
+    return value
+
+
+def _build_admin_stats(snapshot: Mapping[str, Any]) -> dict[str, Any]:
+    """Enrich scheduler.status_snapshot() with standardized summary, progress, and metrics fields."""
+    out: dict[str, Any] = _sanitize_json_value(snapshot)
+
+    raw_device = snapshot.get("device")
+    device = str(raw_device).strip() if isinstance(raw_device, str) and raw_device.strip() else "unknown"
+
+    raw_loaded = snapshot.get("loaded_model")
+    loaded_model = raw_loaded.strip() if isinstance(raw_loaded, str) and raw_loaded.strip() else None
+    raw_loaded_device = snapshot.get("loaded_device")
+    loaded_device = (
+        raw_loaded_device.strip() if isinstance(raw_loaded_device, str) and raw_loaded_device.strip() else None
+    )
+    if loaded_model and loaded_device:
+        loaded_model_val = f"{loaded_model} ({loaded_device})"
+    elif loaded_model:
+        loaded_model_val = loaded_model
+    else:
+        loaded_model_val = "none"
+
+    raw_active = snapshot.get("active_job")
+    active_job_short: str | None = None
+    active_job_val = "idle"
+    if isinstance(raw_active, Mapping):
+        aj_model = str(raw_active.get("model") or "").strip()
+        aj_op = str(raw_active.get("operation") or "").strip()
+        aj_prio = str(raw_active.get("priority") or "").strip()
+        if aj_model:
+            active_job_short = f"{aj_model}/{aj_op}" if aj_op else aj_model
+            meta_parts: list[str] = []
+            if aj_prio:
+                meta_parts.append(aj_prio)
+            raw_elapsed = raw_active.get("elapsed_ms")
+            if isinstance(raw_elapsed, (int, float)) and not isinstance(raw_elapsed, bool):
+                elapsed_f = float(raw_elapsed)
+                if math.isfinite(elapsed_f):
+                    meta_parts.append(f"{max(0.0, elapsed_f):.0f}ms")
+            active_job_val = f"{active_job_short} ({', '.join(meta_parts)})" if meta_parts else active_job_short
+
+    raw_queue = snapshot.get("queue_depth")
+    queue_map = raw_queue if isinstance(raw_queue, Mapping) else {}
+    q_high = _non_negative_int(queue_map.get("high"))
+    q_normal = _non_negative_int(queue_map.get("normal"))
+    q_low = _non_negative_int(queue_map.get("low"))
+    q_total = _non_negative_int(queue_map.get("total"))
+    max_queue_size = _non_negative_int(snapshot.get("max_queue_size"))
+
+    total_requests = _non_negative_int(snapshot.get("total_requests"))
+    total_swaps = _non_negative_int(snapshot.get("total_swaps"))
+    cooldown_sec = _non_negative_float(snapshot.get("cooldown_remaining_seconds"))
+
+    if active_job_short:
+        summary = f"device: {device} · active: {active_job_short} · queue: {q_total}/{max_queue_size}"
+    else:
+        summary = f"device: {device} · loaded: {loaded_model or 'none'} · queue: {q_total}/{max_queue_size}"
+
+    progress: list[dict[str, Any]] = [
+        {
+            "label": "Queue Capacity",
+            "current": q_total,
+            "total": max_queue_size,
+            "detail": f"high={q_high}, normal={q_normal}, low={q_low}",
+        }
+    ]
+
+    metrics: list[dict[str, str]] = [
+        {"label": "Device", "value": device},
+        {"label": "Loaded Model", "value": loaded_model_val},
+        {"label": "Active Job", "value": active_job_val},
+        {"label": "Total Requests", "value": str(total_requests)},
+        {"label": "Total Swaps", "value": str(total_swaps)},
+        {"label": "Cooldown Remaining", "value": f"{cooldown_sec:.1f}s"},
+    ]
+
+    raw_models = snapshot.get("models")
+    if isinstance(raw_models, Mapping):
+        for model_id, raw_mstats in raw_models.items():
+            mstats = raw_mstats if isinstance(raw_mstats, Mapping) else {}
+            reqs = _non_negative_int(mstats.get("requests"))
+            errs = _non_negative_int(mstats.get("errors"))
+            avg_ms = _non_negative_float(mstats.get("avg_latency_ms"))
+            if reqs > 0:
+                if errs > 0:
+                    val = f"{reqs} req ({errs} err) · {avg_ms:.1f} ms avg"
+                else:
+                    val = f"{reqs} req · {avg_ms:.1f} ms avg"
+            elif errs > 0:
+                val = f"0 req ({errs} err)"
+            else:
+                val = "0 req · —"
+            metrics.append({"label": str(model_id), "value": val})
+
+    out["summary"] = summary
+    out["progress"] = progress
+    out["metrics"] = metrics
+    return out
+
+
 def create_admin_app(
     *,
     scheduler: GpuScheduler,
@@ -489,7 +621,7 @@ def create_admin_app(
         return {
             "service": "gpu-worker",
             "version": APP_VERSION,
-            "capabilities": ["settings"],
+            "capabilities": ["settings", "stats"],
             "endpoints": {
                 "settings_get": "GET /admin/v1/settings",
                 "settings_update": "PATCH /admin/v1/settings",
@@ -515,6 +647,6 @@ def create_admin_app(
 
     @app.get("/admin/v1/stats")
     async def get_stats() -> dict[str, Any]:
-        return scheduler.status_snapshot()
+        return _build_admin_stats(scheduler.status_snapshot())
 
     return _AdminGuardMiddleware(app, config)

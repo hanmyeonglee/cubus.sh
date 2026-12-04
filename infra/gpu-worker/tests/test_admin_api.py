@@ -9,7 +9,7 @@ from pathlib import Path
 import httpx
 import pytest
 
-from app.admin_api import AdminConfig, create_admin_app, load_admin_config, resolve_bind_addr
+from app.admin_api import AdminConfig, _build_admin_stats, create_admin_app, load_admin_config, resolve_bind_addr
 from app.config import RuntimeSettings, RuntimeSettingsStore, Settings
 from app.main import build_runtime, build_servers
 from app.queue import GpuScheduler
@@ -132,6 +132,8 @@ async def test_admin_api_cidr_guard_token_settings_persistence_and_stats(tmp_pat
             assert r.headers.get("x-content-type-options") == "nosniff"
             manifest = r.json()
             assert manifest["service"] == "gpu-worker"
+            assert manifest["capabilities"] == ["settings", "stats"]
+            assert manifest["endpoints"]["stats"] == "GET /admin/v1/stats"
             schema_keys = [item["key"] for item in manifest["settings_schema"]]
             assert schema_keys == ["high_cooldown_seconds", "idle_timeout_seconds", "device", "max_queue_size"]
 
@@ -192,10 +194,172 @@ async def test_admin_api_cidr_guard_token_settings_persistence_and_stats(tmp_pat
             # GET /admin/v1/stats
             stats_resp = await client.get("/admin/v1/stats", headers=auth)
             assert stats_resp.status_code == 200
+            assert "super-secret-admin-token-1234" not in stats_resp.text
             stats = stats_resp.json()
             assert stats["device"] == "cpu"
             assert "queue_depth" in stats
             assert "total_swaps" in stats
             assert "avg_latency_ms" in stats
+            assert stats["summary"] == "device: cpu · loaded: none · queue: 0/32"
+            assert stats["progress"] == [
+                {
+                    "label": "Queue Capacity",
+                    "current": 0,
+                    "total": 32,
+                    "detail": "high=0, normal=0, low=0",
+                }
+            ]
+            metrics_by_label = {item["label"]: item["value"] for item in stats["metrics"]}
+            assert metrics_by_label["Device"] == "cpu"
+            assert metrics_by_label["Loaded Model"] == "none"
+            assert metrics_by_label["Active Job"] == "idle"
+            assert metrics_by_label["Total Requests"] == "0"
+            assert metrics_by_label["Total Swaps"] == "0"
+            assert metrics_by_label["Cooldown Remaining"] == "0.0s"
+            for model_id in (
+                "bge-m3",
+                "siglip2",
+                "clap",
+                "amber-150m",
+                "bge-m3-zeroshot-v2.0",
+                "qwen2.5-1.5b",
+            ):
+                assert metrics_by_label[model_id] == "0 req · —"
     finally:
         await scheduler.stop()
+
+
+async def test_admin_stats_live_telemetry_and_edge_cases() -> None:
+    registry, _ = build_fake_registry()
+    store = RuntimeSettingsStore(RuntimeSettings(device="cuda", max_queue_size=16, high_cooldown_seconds=10))
+    scheduler = GpuScheduler(registry=registry, settings_store=store)
+    await scheduler.start()
+
+    config = AdminConfig(
+        bind_cidr=ipaddress.ip_network("172.31.0.0/24"),
+        allow_cidr=ipaddress.ip_network("172.31.0.2/32"),
+        token="another-secret-admin-token-9999",
+        port=9090,
+        inference_port=8080,
+    )
+    admin_app = create_admin_app(scheduler=scheduler, settings_store=store, config=config)
+
+    try:
+        # Execute jobs across two models to populate requests, swaps, cooldown, and per-model latency.
+        await scheduler.submit(
+            model_id="bge-m3",
+            operation="embed_text",
+            payload={"texts": ["hello"]},
+            priority="normal",
+        )
+        await scheduler.submit(
+            model_id="siglip2",
+            operation="embed_image_text",
+            payload={"texts": ["pixel art"]},
+            priority="high",
+        )
+
+        transport = httpx.ASGITransport(app=admin_app, client=("172.31.0.2", 54321))
+        async with httpx.AsyncClient(transport=transport, base_url="http://admin:9090") as client:
+            resp = await client.get(
+                "/admin/v1/stats",
+                headers={"Authorization": "Bearer another-secret-admin-token-9999"},
+            )
+            assert resp.status_code == 200
+            assert "another-secret-admin-token-9999" not in resp.text
+            stats = resp.json()
+
+            # Backward compatibility check for all legacy top-level keys.
+            for legacy_key in (
+                "device",
+                "loaded_model",
+                "loaded_device",
+                "active_job",
+                "queue_depth",
+                "max_queue_size",
+                "high_cooldown_seconds",
+                "cooldown_remaining_seconds",
+                "idle_timeout_seconds",
+                "total_requests",
+                "total_swaps",
+                "avg_latency_ms",
+                "models",
+                "last_error",
+            ):
+                assert legacy_key in stats
+
+            assert stats["loaded_model"] == "siglip2"
+            assert stats["total_requests"] == 2
+            assert stats["total_swaps"] == 1
+            assert stats["summary"] == "device: cuda · loaded: siglip2 · queue: 0/16"
+            assert stats["progress"] == [
+                {
+                    "label": "Queue Capacity",
+                    "current": 0,
+                    "total": 16,
+                    "detail": "high=0, normal=0, low=0",
+                }
+            ]
+
+            metrics_by_label = {item["label"]: item["value"] for item in stats["metrics"]}
+            assert metrics_by_label["Device"] == "cuda"
+            assert metrics_by_label["Loaded Model"] == "siglip2 (cuda)"
+            assert metrics_by_label["Active Job"] == "idle"
+            assert metrics_by_label["Total Requests"] == "2"
+            assert metrics_by_label["Total Swaps"] == "1"
+            assert metrics_by_label["Cooldown Remaining"].endswith("s")
+            assert metrics_by_label["bge-m3"].startswith("1 req · ")
+            assert metrics_by_label["siglip2"].startswith("1 req · ")
+            assert metrics_by_label["clap"] == "0 req · —"
+    finally:
+        await scheduler.stop()
+
+    # Defensive edge cases: empty snapshot, zero max_queue_size, NaN/Inf/bool/negative values, active job, error counts.
+    empty = _build_admin_stats({})
+    assert empty["summary"] == "device: unknown · loaded: none · queue: 0/0"
+    assert empty["progress"] == [
+        {"label": "Queue Capacity", "current": 0, "total": 0, "detail": "high=0, normal=0, low=0"}
+    ]
+    json.dumps(empty, allow_nan=False)
+
+    edge = _build_admin_stats(
+        {
+            "device": "cuda",
+            "loaded_model": "bge-m3",
+            "loaded_device": None,
+            "active_job": {
+                "id": "abc123",
+                "model": "bge-m3",
+                "operation": "embed_text",
+                "priority": "high",
+                "elapsed_ms": 42.6,
+            },
+            "queue_depth": {"high": 2, "normal": 1, "low": -3, "total": 3},
+            "max_queue_size": 0,
+            "total_requests": True,
+            "total_swaps": -4,
+            "cooldown_remaining_seconds": float("nan"),
+            "models": {
+                "bge-m3": {"requests": 3, "errors": 1, "avg_latency_ms": 12.34},
+                "clap": {"requests": 0, "errors": 2, "avg_latency_ms": float("inf")},
+                "siglip2": None,
+            },
+        }
+    )
+    json.dumps(edge, allow_nan=False)
+    assert edge["cooldown_remaining_seconds"] is None
+    assert edge["models"]["clap"]["avg_latency_ms"] is None
+    assert edge["models"]["bge-m3"]["avg_latency_ms"] == 12.34
+    assert edge["summary"] == "device: cuda · active: bge-m3/embed_text · queue: 3/0"
+    assert edge["progress"] == [
+        {"label": "Queue Capacity", "current": 3, "total": 0, "detail": "high=2, normal=1, low=0"}
+    ]
+    edge_metrics = {item["label"]: item["value"] for item in edge["metrics"]}
+    assert edge_metrics["Loaded Model"] == "bge-m3"
+    assert edge_metrics["Active Job"] == "bge-m3/embed_text (high, 43ms)"
+    assert edge_metrics["Total Requests"] == "0"
+    assert edge_metrics["Total Swaps"] == "0"
+    assert edge_metrics["Cooldown Remaining"] == "0.0s"
+    assert edge_metrics["bge-m3"] == "3 req (1 err) · 12.3 ms avg"
+    assert edge_metrics["clap"] == "0 req (2 err)"
+    assert edge_metrics["siglip2"] == "0 req · —"
