@@ -161,6 +161,7 @@ services:
     environment:
       VIRTUAL_HOST: steam.cubus.sh
       VIRTUAL_PORT: "8000"
+      PUBLIC_BASE_URL: "https://steam.cubus.sh"
       DB_BROKER_URL: "http://db-broker:8080/v1/database"
       GPU_WORKER_URL: "http://gpu-worker:8080"
       ADMIN_BIND_CIDR: "172.31.0.0/24"
@@ -310,6 +311,7 @@ services:
     environment:
       ADMIN_BIND_CIDR: "172.31.0.0/24"
       ADMIN_ALLOW_CIDR: "172.31.0.2/32"
+      ADMIN_API_TOKEN: "${GPU_WORKER_ADMIN_TOKEN:-}"
     labels:
       cubus.admin.port: "9090"
       cubus.admin.name: "gpu-worker"
