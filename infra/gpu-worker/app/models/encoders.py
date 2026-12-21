@@ -46,6 +46,15 @@ def _as_feature_tensor(output: Any) -> Any:
     return output
 
 
+def _from_pretrained_local_first(loader_cls: Any, repo_id: str, **kwargs: Any) -> Any:
+    """Load from local HF cache without network I/O, falling back to Hub on cache miss."""
+    try:
+        return loader_cls.from_pretrained(repo_id, local_files_only=True, **kwargs)
+    except (OSError, ValueError) as exc:
+        _logger.info("Local HF cache miss for %s (%s); falling back to online download", repo_id, exc)
+        return loader_cls.from_pretrained(repo_id, **kwargs)
+
+
 def _from_pretrained_with_dtype(
     model_cls: Any,
     repo_id: str,
@@ -55,13 +64,13 @@ def _from_pretrained_with_dtype(
     revision: str | None = None,
 ) -> Any:
     """Load a transformers model using v5 ``dtype=`` with transparent fallback to v4 ``torch_dtype=``."""
-    extra: dict[str, Any] = {}
+    extra: dict[str, Any] = {"cache_dir": cache_dir}
     if revision:
         extra["revision"] = revision
     try:
-        return model_cls.from_pretrained(repo_id, cache_dir=cache_dir, dtype=dtype, **extra)
+        return _from_pretrained_local_first(model_cls, repo_id, dtype=dtype, **extra)
     except TypeError:
-        return model_cls.from_pretrained(repo_id, cache_dir=cache_dir, torch_dtype=dtype, **extra)
+        return _from_pretrained_local_first(model_cls, repo_id, torch_dtype=dtype, **extra)
 
 
 class BgeM3Encoder:
@@ -130,7 +139,7 @@ class BgeM3Encoder:
                 tok_kwargs: dict[str, Any] = {"cache_dir": self._cache_dir}
                 if self._revision:
                     tok_kwargs["revision"] = self._revision
-                tokenizer = AutoTokenizer.from_pretrained(self.repo_id, **tok_kwargs)
+                tokenizer = _from_pretrained_local_first(AutoTokenizer, self.repo_id, **tok_kwargs)
                 model = _from_pretrained_with_dtype(
                     AutoModel, self.repo_id, cache_dir=self._cache_dir, dtype=dtype, revision=self._revision
                 )
@@ -267,7 +276,7 @@ class Siglip2Encoder:
                 proc_kwargs: dict[str, Any] = {"cache_dir": self._cache_dir}
                 if self._revision:
                     proc_kwargs["revision"] = self._revision
-                processor = AutoProcessor.from_pretrained(self.repo_id, **proc_kwargs)
+                processor = _from_pretrained_local_first(AutoProcessor, self.repo_id, **proc_kwargs)
                 model = _from_pretrained_with_dtype(
                     AutoModel, self.repo_id, cache_dir=self._cache_dir, dtype=dtype, revision=self._revision
                 )
@@ -304,7 +313,7 @@ class Siglip2Encoder:
                 proc_kwargs: dict[str, Any] = {"cache_dir": self._cache_dir}
                 if self._revision:
                     proc_kwargs["revision"] = self._revision
-                processor = AutoProcessor.from_pretrained(self.repo_id, **proc_kwargs)
+                processor = _from_pretrained_local_first(AutoProcessor, self.repo_id, **proc_kwargs)
                 model = _from_pretrained_with_dtype(
                     AutoModel, self.repo_id, cache_dir=self._cache_dir, dtype=dtype, revision=self._revision
                 )
@@ -471,7 +480,7 @@ class ClapEncoder:
                 proc_kwargs: dict[str, Any] = {"cache_dir": self._cache_dir}
                 if self._revision:
                     proc_kwargs["revision"] = self._revision
-                processor = ClapProcessor.from_pretrained(self.repo_id, **proc_kwargs)
+                processor = _from_pretrained_local_first(ClapProcessor, self.repo_id, **proc_kwargs)
                 model = _from_pretrained_with_dtype(
                     ClapModel, self.repo_id, cache_dir=self._cache_dir, dtype=dtype, revision=self._revision
                 )
@@ -510,7 +519,7 @@ class ClapEncoder:
                 proc_kwargs: dict[str, Any] = {"cache_dir": self._cache_dir}
                 if self._revision:
                     proc_kwargs["revision"] = self._revision
-                processor = ClapProcessor.from_pretrained(self.repo_id, **proc_kwargs)
+                processor = _from_pretrained_local_first(ClapProcessor, self.repo_id, **proc_kwargs)
                 model = _from_pretrained_with_dtype(
                     ClapModel, self.repo_id, cache_dir=self._cache_dir, dtype=dtype, revision=self._revision
                 )

@@ -17,7 +17,7 @@ from app.models.classifiers import (
     build_nli_hypotheses,
     prepare_amber_item,
 )
-from app.models.encoders import _as_feature_tensor
+from app.models.encoders import _as_feature_tensor, _from_pretrained_local_first, _from_pretrained_with_dtype
 
 
 class _FakeTokenizer:
@@ -103,3 +103,57 @@ def test_l2_normalize_and_feature_tensor_v4_v5() -> None:
     assert _as_feature_tensor(SimpleNamespace(pooler_output="pooled")) == "pooled"
     assert _as_feature_tensor(SimpleNamespace(pooler_output=None, image_embeds="img")) == "img"
     assert _as_feature_tensor(SimpleNamespace(pooler_output=None, audio_embeds="aud")) == "aud"
+
+
+def test_from_pretrained_local_first_prefers_cache_and_falls_back() -> None:
+    calls: list[dict[str, object]] = []
+
+    class _CachedLoader:
+        @classmethod
+        def from_pretrained(cls, repo_id: str, **kwargs: object) -> str:
+            calls.append({"repo_id": repo_id, **kwargs})
+            return "cached-ok"
+
+    assert _from_pretrained_local_first(_CachedLoader, "google/siglip2-base-patch16-224", cache_dir="/tmp") == "cached-ok"
+    assert calls == [{"repo_id": "google/siglip2-base-patch16-224", "local_files_only": True, "cache_dir": "/tmp"}]
+
+    calls.clear()
+
+    class _CacheMissLoader:
+        @classmethod
+        def from_pretrained(cls, repo_id: str, **kwargs: object) -> str:
+            calls.append({"repo_id": repo_id, **kwargs})
+            if kwargs.get("local_files_only"):
+                raise OSError("not in local cache")
+            return "online-ok"
+
+    assert _from_pretrained_local_first(_CacheMissLoader, "BAAI/bge-m3", cache_dir="/tmp") == "online-ok"
+    assert len(calls) == 2
+    assert calls[0]["local_files_only"] is True
+    assert "local_files_only" not in calls[1]
+
+    calls.clear()
+
+    class _V4Loader:
+        @classmethod
+        def from_pretrained(cls, repo_id: str, *, cache_dir: str | None = None, torch_dtype: object = None, local_files_only: bool = False) -> str:
+            calls.append({"repo_id": repo_id, "cache_dir": cache_dir, "torch_dtype": torch_dtype, "local_files_only": local_files_only})
+            return "v4-ok"
+
+    assert _from_pretrained_with_dtype(_V4Loader, "laion/clap-htsat-unfused", cache_dir="/tmp", dtype="fp16") == "v4-ok"
+    assert calls == [{"repo_id": "laion/clap-htsat-unfused", "cache_dir": "/tmp", "torch_dtype": "fp16", "local_files_only": True}]
+
+    calls.clear()
+
+    class _ValueErrorMissLoader:
+        @classmethod
+        def from_pretrained(cls, repo_id: str, **kwargs: object) -> str:
+            calls.append({"repo_id": repo_id, **kwargs})
+            if kwargs.get("local_files_only"):
+                raise ValueError("Unrecognized processing class in partial local cache")
+            return "online-after-valueerror"
+
+    assert _from_pretrained_local_first(_ValueErrorMissLoader, "google/siglip2-base-patch16-224") == "online-after-valueerror"
+    assert len(calls) == 2
+    assert calls[0]["local_files_only"] is True
+    assert "local_files_only" not in calls[1]
