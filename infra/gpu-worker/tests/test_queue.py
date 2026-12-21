@@ -353,3 +353,189 @@ async def test_begin_drain_rejects_queued_jobs_and_sanitizes_last_error() -> Non
             await active
     finally:
         await sched.stop()
+
+
+class _FakeCoResidentEncoder(FakeResidentModel):
+    """Fake dual-mode encoder supporting lightweight text-only co-residency and full exclusive mode."""
+
+    def __init__(
+        self,
+        model_id: str,
+        *,
+        capabilities: tuple[str, ...],
+        co_resident_ops: tuple[str, ...],
+        dim: int,
+    ) -> None:
+        super().__init__(model_id, capabilities=capabilities, dim=dim, tracker=VramTracker())
+        self.co_resident_ops = co_resident_ops
+        self._load_mode: str | None = None
+        self.load_events: list[tuple[str, str]] = []
+        self.run_batch_sizes: list[int] = []
+        self.oom_once_on_text_load = False
+
+    @property
+    def load_mode(self) -> str | None:
+        return self._load_mode
+
+    def load_text_only(self, device: str) -> None:
+        if self._loaded and self._requested_device == device:
+            return
+        if self.oom_once_on_text_load:
+            self.oom_once_on_text_load = False
+            raise RuntimeError("CUDA out of memory")
+        self._loaded = True
+        self._loaded_device = device
+        self._requested_device = device
+        self._load_mode = "text"
+        self.load_events.append(("load_text", device))
+
+    def load(self, device: str) -> None:
+        if self._loaded and self._load_mode == "full" and self._requested_device == device:
+            return
+        self._loaded = True
+        self._loaded_device = device
+        self._requested_device = device
+        self._load_mode = "full"
+        self.load_events.append(("load_full", device))
+
+    def unload(self) -> None:
+        if not self._loaded:
+            return
+        self._loaded = False
+        self._loaded_device = None
+        self._requested_device = None
+        self._load_mode = None
+        self.load_events.append(("unload", "none"))
+
+    def run(self, operation: str, payload: dict, *, device: str, cancel_event: threading.Event):  # type: ignore[override]
+        if operation in ("embed_text", "embed_image_text", "embed_audio_text"):
+            texts = payload["texts"]
+            self.run_batch_sizes.append(len(texts))
+            # Return distinct deterministic vector per text so batch slicing is verified strictly.
+            return {
+                "model": self.model_id,
+                "dim": self.dim,
+                "vectors": [[float(len(t))] + [0.0] * ((self.dim or 4) - 1) for t in texts],
+            }
+        return super().run(operation, payload, device=device, cancel_event=cancel_event)
+
+
+async def test_coresident_text_encoders_zero_swaps_and_exclusive_eviction() -> None:
+    from app.models import ModelRegistry
+
+    bge = _FakeCoResidentEncoder("bge-m3", capabilities=("embed_text",), co_resident_ops=("embed_text",), dim=4)
+    sig = _FakeCoResidentEncoder(
+        "siglip2", capabilities=("embed_image", "embed_image_text"), co_resident_ops=("embed_image_text",), dim=4
+    )
+    clap = _FakeCoResidentEncoder(
+        "clap", capabilities=("embed_audio", "embed_audio_text"), co_resident_ops=("embed_audio_text",), dim=4
+    )
+    clf = FakeResidentModel("amber-150m", capabilities=("classify",), dim=None)
+    reg = ModelRegistry([bge, sig, clap, clf])
+    store = RuntimeSettingsStore(RuntimeSettings(high_cooldown_seconds=0, idle_timeout_seconds=0, device="cuda"))
+    sched = GpuScheduler(registry=reg, settings_store=store)
+    await sched.start()
+    try:
+        await sched.submit(model_id="bge-m3", operation="embed_text", payload={"texts": ["a"]}, priority="high")
+        await sched.submit(model_id="siglip2", operation="embed_image_text", payload={"texts": ["bb"]}, priority="high")
+        await sched.submit(model_id="clap", operation="embed_audio_text", payload={"texts": ["ccc"]}, priority="high")
+        snap = sched.status_snapshot()
+        assert snap["total_swaps"] == 0
+        assert set(snap["loaded_models"]) == {"bge-m3", "siglip2", "clap"}
+        assert bge.load_mode == "text" and sig.load_mode == "text" and clap.load_mode == "text"
+
+        # Exclusive embed_image must unload bge-m3 + clap and reload siglip2 in full mode.
+        await sched.submit(model_id="siglip2", operation="embed_image", payload={"images": ["img"]}, priority="low")
+        snap2 = sched.status_snapshot()
+        assert snap2["total_swaps"] == 1
+        assert snap2["loaded_models"] == ["siglip2"]
+        assert sig.load_mode == "full" and not bge.is_loaded and not clap.is_loaded
+
+        # Exclusive classify evicts siglip2 full.
+        await sched.submit(
+            model_id="amber-150m",
+            operation="classify",
+            payload={"items": [{"text": "hi", "labels": ["x", "y"]}]},
+            priority="high",
+        )
+        assert sched.status_snapshot()["loaded_models"] == ["amber-150m"]
+        assert not sig.is_loaded
+    finally:
+        await sched.stop()
+
+
+async def test_coresident_oom_fallback_evicts_and_recovers() -> None:
+    from app.models import ModelRegistry
+
+    bge = _FakeCoResidentEncoder("bge-m3", capabilities=("embed_text",), co_resident_ops=("embed_text",), dim=4)
+    clap = _FakeCoResidentEncoder(
+        "clap", capabilities=("embed_audio", "embed_audio_text"), co_resident_ops=("embed_audio_text",), dim=4
+    )
+    clap.oom_once_on_text_load = True
+    reg = ModelRegistry([bge, clap])
+    store = RuntimeSettingsStore(RuntimeSettings(high_cooldown_seconds=0, idle_timeout_seconds=0, device="cuda"))
+    sched = GpuScheduler(registry=reg, settings_store=store)
+    await sched.start()
+    try:
+        await sched.submit(model_id="bge-m3", operation="embed_text", payload={"texts": ["hello"]}, priority="high")
+        res = await sched.submit(model_id="clap", operation="embed_audio_text", payload={"texts": ["piano"]}, priority="high")
+        assert res["vectors"][0][0] == 5.0
+        assert not bge.is_loaded
+        assert sched.status_snapshot()["loaded_models"] == ["clap"]
+        assert sched.status_snapshot()["total_swaps"] == 1
+    finally:
+        await sched.stop()
+
+
+async def test_micro_batch_coalescing_for_concurrent_high_priority_text_queries() -> None:
+    from app.models import ModelRegistry
+
+    bge = _FakeCoResidentEncoder("bge-m3", capabilities=("embed_text",), co_resident_ops=("embed_text",), dim=4)
+    bge.entered_run = threading.Event()
+    bge.run_gate = threading.Event()
+    reg = ModelRegistry([bge])
+    store = RuntimeSettingsStore(RuntimeSettings(high_cooldown_seconds=0, idle_timeout_seconds=0, device="cuda"))
+    sched = GpuScheduler(registry=reg, settings_store=store)
+    await sched.start()
+    try:
+        # Hold GPU busy with a seed request so the next 4 requests queue up together.
+        seed_task = asyncio.create_task(
+            sched.submit(model_id="bge-m3", operation="embed_text", payload={"texts": ["seed"]}, priority="high")
+        )
+        # Wait briefly until seed enters run (via FakeResidentModel gate? _FakeCoResidentEncoder overrides run,
+        # so use a separate gated model to hold the worker loop cleanly).
+        await seed_task
+
+        clf = FakeResidentModel("amber-150m", capabilities=("classify",), dim=None)
+        clf.entered_run = threading.Event()
+        clf.run_gate = threading.Event()
+        reg2 = ModelRegistry([bge, clf])
+        sched2 = GpuScheduler(registry=reg2, settings_store=store)
+        await sched2.start()
+        try:
+            bge.run_batch_sizes.clear()
+            blocker = asyncio.create_task(
+                sched2.submit(
+                    model_id="amber-150m",
+                    operation="classify",
+                    payload={"items": [{"text": "hold", "labels": ["a", "b"]}]},
+                    priority="high",
+                )
+            )
+            await asyncio.to_thread(clf.entered_run.wait, 2.0)
+
+            t1 = asyncio.create_task(sched2.submit(model_id="bge-m3", operation="embed_text", payload={"texts": ["a"]}, priority="high"))
+            t2 = asyncio.create_task(sched2.submit(model_id="bge-m3", operation="embed_text", payload={"texts": ["bb"]}, priority="high"))
+            t3 = asyncio.create_task(sched2.submit(model_id="bge-m3", operation="embed_text", payload={"texts": ["ccc", "dddd"]}, priority="high"))
+            await asyncio.sleep(0.02)
+
+            clf.run_gate.set()
+            _, r1, r2, r3 = await asyncio.gather(blocker, t1, t2, t3)
+            assert r1["vectors"] == [[1.0, 0.0, 0.0, 0.0]]
+            assert r2["vectors"] == [[2.0, 0.0, 0.0, 0.0]]
+            assert r3["vectors"] == [[3.0, 0.0, 0.0, 0.0], [4.0, 0.0, 0.0, 0.0]]
+            assert bge.run_batch_sizes == [4]
+        finally:
+            await sched2.stop()
+    finally:
+        await sched.stop()

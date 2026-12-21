@@ -104,6 +104,7 @@ def build_servers(
         server_header=False,
         ws="none",
         limit_concurrency=128,
+        timeout_keep_alive=120,
         timeout_graceful_shutdown=10,
     )
     servers: list[_ManagedServer] = [_ManagedServer(inference_cfg)]

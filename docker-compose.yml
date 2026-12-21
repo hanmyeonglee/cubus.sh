@@ -239,7 +239,21 @@ services:
       - postgres
       - -c
       - max_connections=200
-    shm_size: 512m
+      - -c
+      - shared_buffers=2560MB
+      - -c
+      - effective_cache_size=10GB
+      - -c
+      - work_mem=16MB
+      - -c
+      - maintenance_work_mem=512MB
+      - -c
+      - random_page_cost=1.1
+      - -c
+      - effective_io_concurrency=200
+      - -c
+      - jit=off
+    shm_size: 3g
     stop_grace_period: 30s
     environment:
       POSTGRES_USER: postgres
@@ -278,7 +292,7 @@ services:
       POSTGRES_USER: "postgres"
       POSTGRES_DB: "postgres"
       POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}"
-      ROLE_CONNECTION_LIMIT: "15"
+      ROLE_CONNECTION_LIMIT: "25"
     volumes:
       - ${DOCKER_SOCK:-/var/run/docker.sock}:/var/run/docker.sock:ro
     expose:
@@ -312,6 +326,7 @@ services:
       ADMIN_BIND_CIDR: "172.31.0.0/24"
       ADMIN_ALLOW_CIDR: "172.31.0.2/32"
       ADMIN_API_TOKEN: "${GPU_WORKER_ADMIN_TOKEN:-}"
+      MAX_QUEUE_SIZE: "128"
     labels:
       cubus.admin.port: "9090"
       cubus.admin.name: "gpu-worker"

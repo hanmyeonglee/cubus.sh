@@ -25,6 +25,8 @@ AUDIO_EMBEDDING_DIM = 512
 
 # Micro-batch caps on 3 GiB CUDA VRAM so large requests never trigger CUDA OOM.
 CUDA_TEXT_MICRO_BATCH = 8
+CUDA_QUERY_TEXT_MICRO_BATCH = 16
+SHORT_QUERY_MAX_CHARS = 512
 CUDA_VISUAL_MICRO_BATCH = 8
 CUDA_AUDIO_MICRO_BATCH = 4
 
@@ -68,6 +70,7 @@ class BgeM3Encoder:
     model_id: str = "bge-m3"
     aliases: tuple[str, ...] = ("BAAI/bge-m3",)
     capabilities: tuple[str, ...] = ("embed_text",)
+    co_resident_ops: tuple[str, ...] = ("embed_text",)
     dim: int = TEXT_EMBEDDING_DIM
     is_subprocess: bool = False
 
@@ -102,6 +105,13 @@ class BgeM3Encoder:
     @property
     def requested_device(self) -> str | None:
         return self._requested_device
+
+    @property
+    def load_mode(self) -> str | None:
+        return "text" if self._model is not None else None
+
+    def load_text_only(self, device: str) -> None:
+        self.load(device)
 
     def load(self, device: str) -> None:
         with self._op_lock:
@@ -156,7 +166,9 @@ class BgeM3Encoder:
             import torch
 
             device = next(self._model.parameters()).device
-            chunk_size = CUDA_TEXT_MICRO_BATCH if device.type == "cuda" else len(texts)
+            all_short = all(len(t) <= SHORT_QUERY_MAX_CHARS for t in texts)
+            cuda_batch = CUDA_QUERY_TEXT_MICRO_BATCH if all_short else CUDA_TEXT_MICRO_BATCH
+            chunk_size = cuda_batch if device.type == "cuda" else len(texts)
             results: list[list[float]] = []
             for start in range(0, len(texts), chunk_size):
                 if cancel_event is not None and cancel_event.is_set():
@@ -199,6 +211,7 @@ class Siglip2Encoder:
     model_id: str = "siglip2"
     aliases: tuple[str, ...] = ("google/siglip2-base-patch16-224",)
     capabilities: tuple[str, ...] = ("embed_image", "embed_image_text")
+    co_resident_ops: tuple[str, ...] = ("embed_image_text",)
     dim: int = VISUAL_EMBEDDING_DIM
     is_subprocess: bool = False
 
@@ -216,6 +229,7 @@ class Siglip2Encoder:
         self._revision = revision
         self._processor: Any = None
         self._model: Any = None
+        self._load_mode: str | None = None
         self._device: str | None = None
         self._requested_device: str | None = None
         self._op_lock = threading.RLock()
@@ -225,6 +239,10 @@ class Siglip2Encoder:
         return self._model is not None
 
     @property
+    def load_mode(self) -> str | None:
+        return self._load_mode
+
+    @property
     def loaded_device(self) -> str | None:
         return self._device
 
@@ -232,11 +250,48 @@ class Siglip2Encoder:
     def requested_device(self) -> str | None:
         return self._requested_device
 
+    def load_text_only(self, device: str) -> None:
+        with self._op_lock:
+            if self._model is not None and self._load_mode == "text" and self._requested_device == device:
+                return
+            if self.is_loaded:
+                self.unload()
+
+            from transformers import AutoModel, AutoProcessor
+
+            torch_device, dtype = resolve_torch_device_and_dtype(device, self._precision)
+            _logger.info("Loading %s text-only (%s) on %s (dtype=%s)", self.model_id, self.repo_id, torch_device, dtype)
+            processor: Any = None
+            model: Any = None
+            try:
+                proc_kwargs: dict[str, Any] = {"cache_dir": self._cache_dir}
+                if self._revision:
+                    proc_kwargs["revision"] = self._revision
+                processor = AutoProcessor.from_pretrained(self.repo_id, **proc_kwargs)
+                model = _from_pretrained_with_dtype(
+                    AutoModel, self.repo_id, cache_dir=self._cache_dir, dtype=dtype, revision=self._revision
+                )
+                # Drop vision tower weights on CPU before moving text tower to VRAM.
+                if hasattr(model, "vision_model"):
+                    del model.vision_model
+                model.to(torch_device)
+                model.eval()
+            except BaseException:
+                del model
+                del processor
+                release_torch_cuda_cache()
+                raise
+            self._processor = processor
+            self._model = model
+            self._load_mode = "text"
+            self._device = str(torch_device)
+            self._requested_device = device
+
     def load(self, device: str) -> None:
         with self._op_lock:
-            if self._model is not None and self._requested_device == device:
+            if self._model is not None and self._load_mode == "full" and self._requested_device == device:
                 return
-            if self._model is not None:
+            if self.is_loaded:
                 self.unload()
 
             from transformers import AutoModel, AutoProcessor
@@ -262,6 +317,7 @@ class Siglip2Encoder:
                 raise
             self._processor = processor
             self._model = model
+            self._load_mode = "full"
             self._device = str(torch_device)
             self._requested_device = device
 
@@ -269,9 +325,10 @@ class Siglip2Encoder:
         with self._op_lock:
             if self._model is None and self._processor is None:
                 return
-            _logger.info("Unloading %s from %s", self.model_id, self._device)
+            _logger.info("Unloading %s (%s) from %s", self.model_id, self._load_mode or "unknown", self._device)
             self._model = None
             self._processor = None
+            self._load_mode = None
             self._device = None
             self._requested_device = None
             release_torch_cuda_cache()
@@ -280,8 +337,8 @@ class Siglip2Encoder:
         if not images:
             return []
         with self._op_lock:
-            if self._model is None or self._processor is None:
-                raise RuntimeError("siglip2 encoder is not loaded; call load(device) first.")
+            if self._model is None or self._processor is None or self._load_mode != "full":
+                raise RuntimeError("siglip2 full vision encoder is not loaded; call load(device) first.")
             import torch
 
             device = next(self._model.parameters()).device
@@ -309,11 +366,11 @@ class Siglip2Encoder:
             return []
         with self._op_lock:
             if self._model is None or self._processor is None:
-                raise RuntimeError("siglip2 encoder is not loaded; call load(device) first.")
+                raise RuntimeError("siglip2 encoder is not loaded; call load(device) or load_text_only(device) first.")
             import torch
 
             device = next(self._model.parameters()).device
-            chunk_size = CUDA_TEXT_MICRO_BATCH if device.type == "cuda" else len(texts)
+            chunk_size = CUDA_QUERY_TEXT_MICRO_BATCH if device.type == "cuda" else len(texts)
             results: list[list[float]] = []
             for start in range(0, len(texts), chunk_size):
                 if cancel_event is not None and cancel_event.is_set():
@@ -358,6 +415,7 @@ class ClapEncoder:
     model_id: str = "clap"
     aliases: tuple[str, ...] = ("laion/clap-htsat-unfused",)
     capabilities: tuple[str, ...] = ("embed_audio", "embed_audio_text")
+    co_resident_ops: tuple[str, ...] = ("embed_audio_text",)
     dim: int = AUDIO_EMBEDDING_DIM
     is_subprocess: bool = False
 
@@ -375,6 +433,7 @@ class ClapEncoder:
         self._revision = revision
         self._processor: Any = None
         self._model: Any = None
+        self._load_mode: str | None = None
         self._device: str | None = None
         self._requested_device: str | None = None
         self._op_lock = threading.RLock()
@@ -384,6 +443,10 @@ class ClapEncoder:
         return self._model is not None
 
     @property
+    def load_mode(self) -> str | None:
+        return self._load_mode
+
+    @property
     def loaded_device(self) -> str | None:
         return self._device
 
@@ -391,9 +454,48 @@ class ClapEncoder:
     def requested_device(self) -> str | None:
         return self._requested_device
 
+    def load_text_only(self, device: str) -> None:
+        with self._op_lock:
+            if self._model is not None and self._load_mode == "text" and self._requested_device == device:
+                return
+            if self._model is not None:
+                self.unload()
+
+            from transformers import ClapModel, ClapProcessor
+
+            torch_device, dtype = resolve_torch_device_and_dtype(device, self._precision)
+            _logger.info("Loading %s text-only (%s) on %s (dtype=%s)", self.model_id, self.repo_id, torch_device, dtype)
+            processor: Any = None
+            model: Any = None
+            try:
+                proc_kwargs: dict[str, Any] = {"cache_dir": self._cache_dir}
+                if self._revision:
+                    proc_kwargs["revision"] = self._revision
+                processor = ClapProcessor.from_pretrained(self.repo_id, **proc_kwargs)
+                model = _from_pretrained_with_dtype(
+                    ClapModel, self.repo_id, cache_dir=self._cache_dir, dtype=dtype, revision=self._revision
+                )
+                # Drop audio tower weights on CPU before transferring text tower to VRAM.
+                if hasattr(model, "audio_model"):
+                    del model.audio_model
+                if hasattr(model, "audio_projection"):
+                    del model.audio_projection
+                model.to(torch_device)
+                model.eval()
+            except BaseException:
+                del model
+                del processor
+                release_torch_cuda_cache()
+                raise
+            self._processor = processor
+            self._model = model
+            self._load_mode = "text"
+            self._device = str(torch_device)
+            self._requested_device = device
+
     def load(self, device: str) -> None:
         with self._op_lock:
-            if self._model is not None and self._requested_device == device:
+            if self._model is not None and self._load_mode == "full" and self._requested_device == device:
                 return
             if self._model is not None:
                 self.unload()
@@ -421,6 +523,7 @@ class ClapEncoder:
                 raise
             self._processor = processor
             self._model = model
+            self._load_mode = "full"
             self._device = str(torch_device)
             self._requested_device = device
 
@@ -428,9 +531,10 @@ class ClapEncoder:
         with self._op_lock:
             if self._model is None and self._processor is None:
                 return
-            _logger.info("Unloading %s from %s", self.model_id, self._device)
+            _logger.info("Unloading %s (%s) from %s", self.model_id, self._load_mode or "unknown", self._device)
             self._model = None
             self._processor = None
+            self._load_mode = None
             self._device = None
             self._requested_device = None
             release_torch_cuda_cache()
@@ -445,8 +549,8 @@ class ClapEncoder:
         if not waveforms:
             return []
         with self._op_lock:
-            if self._model is None or self._processor is None:
-                raise RuntimeError("clap encoder is not loaded; call load(device) first.")
+            if self._model is None or self._processor is None or self._load_mode != "full":
+                raise RuntimeError("clap full audio encoder is not loaded; call load(device) first.")
             import torch
 
             device = next(self._model.parameters()).device
@@ -478,11 +582,11 @@ class ClapEncoder:
             return []
         with self._op_lock:
             if self._model is None or self._processor is None:
-                raise RuntimeError("clap encoder is not loaded; call load(device) first.")
+                raise RuntimeError("clap encoder is not loaded; call load(device) or load_text_only(device) first.")
             import torch
 
             device = next(self._model.parameters()).device
-            chunk_size = CUDA_TEXT_MICRO_BATCH if device.type == "cuda" else len(texts)
+            chunk_size = CUDA_QUERY_TEXT_MICRO_BATCH if device.type == "cuda" else len(texts)
             results: list[list[float]] = []
             for start in range(0, len(texts), chunk_size):
                 if cancel_event is not None and cancel_event.is_set():
