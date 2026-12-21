@@ -157,3 +157,6 @@ def test_from_pretrained_local_first_prefers_cache_and_falls_back() -> None:
     assert len(calls) == 2
     assert calls[0]["local_files_only"] is True
     assert "local_files_only" not in calls[1]
+
+    import os
+    assert os.environ.get("DISABLE_SAFETENSORS_CONVERSION") == "1"

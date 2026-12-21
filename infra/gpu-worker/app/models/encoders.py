@@ -4,9 +4,13 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 import logging
+import os
 from pathlib import Path
 import threading
 from typing import Any
+
+# Prevent transformers from querying Hugging Face PR discussions during local-cache loads.
+os.environ.setdefault("DISABLE_SAFETENSORS_CONVERSION", "1")
 
 import numpy as np
 
