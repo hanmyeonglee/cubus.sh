@@ -106,6 +106,14 @@ async def test_embed_image_text_and_images_and_pixel_bomb_guard(inference_client
     r = await client.post("/v1/embed/image", json={"images_b64": ["not!base64!!!"]})
     assert r.status_code == 400
 
+    # Disallowed image format (e.g., GIF) rejected by format allowlist with 400
+    gif_buf = io.BytesIO()
+    Image.new("RGB", (8, 8), color=(12, 34, 56)).save(gif_buf, format="GIF")
+    gif_b64 = base64.b64encode(gif_buf.getvalue()).decode("ascii")
+    r = await client.post("/v1/embed/image", json={"images_b64": [gif_b64]})
+    assert r.status_code == 400
+    assert r.json()["error"]["code"] == "invalid_image_payload"
+
     # Pixel-bomb guard (> 25MP: 6000x5000 = 30MP PNG compresses to a tiny payload!)
     bomb_buf = io.BytesIO()
     old_limit = Image.MAX_IMAGE_PIXELS

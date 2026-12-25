@@ -23,6 +23,7 @@ import (
 )
 
 const (
+	nvidiaSMIPath       = "/usr/bin/nvidia-smi"
 	nvidiaSMITimeout    = 3 * time.Second
 	maxSysfsReadBytes   = 16 << 10
 	maxHostNetFileBytes = 64 << 10
@@ -1104,8 +1105,8 @@ func normalizeNetInterfaceType(raw string) string {
 }
 
 func collectNVIDIAGPU(ctx context.Context) GPUStats {
-	path, err := exec.LookPath("nvidia-smi")
-	if err != nil {
+	fi, err := os.Stat(nvidiaSMIPath)
+	if err != nil || !fi.Mode().IsRegular() || fi.Mode().Perm()&0o111 == 0 {
 		return GPUStats{Available: false, Note: "nvidia-smi not present"}
 	}
 	runCtx, cancel := context.WithTimeout(ctx, nvidiaSMITimeout)
@@ -1113,7 +1114,7 @@ func collectNVIDIAGPU(ctx context.Context) GPUStats {
 
 	cmd := exec.CommandContext(
 		runCtx,
-		path,
+		nvidiaSMIPath,
 		"--query-gpu=index,name,uuid,utilization.gpu,utilization.memory,memory.used,memory.total,temperature.gpu,power.draw,power.limit,driver_version,fan.speed,pstate,clocks.gr,clocks.mem",
 		"--format=csv,noheader,nounits",
 	)

@@ -3,6 +3,17 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - DAC_OVERRIDE
+      - KILL
+      - NET_BIND_SERVICE
+      - SETGID
+      - SETUID
+    security_opt:
+      - no-new-privileges:true
     expose:
       - "80"
     healthcheck:

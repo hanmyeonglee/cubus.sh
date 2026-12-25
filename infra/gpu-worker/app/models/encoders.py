@@ -66,11 +66,14 @@ def _from_pretrained_with_dtype(
     cache_dir: str | None,
     dtype: Any,
     revision: str | None = None,
+    use_safetensors: bool | None = None,
 ) -> Any:
     """Load a transformers model using v5 ``dtype=`` with transparent fallback to v4 ``torch_dtype=``."""
     extra: dict[str, Any] = {"cache_dir": cache_dir}
     if revision:
         extra["revision"] = revision
+    if use_safetensors is not None:
+        extra["use_safetensors"] = use_safetensors
     try:
         return _from_pretrained_local_first(model_cls, repo_id, dtype=dtype, **extra)
     except TypeError:
@@ -282,7 +285,12 @@ class Siglip2Encoder:
                     proc_kwargs["revision"] = self._revision
                 processor = _from_pretrained_local_first(AutoProcessor, self.repo_id, **proc_kwargs)
                 model = _from_pretrained_with_dtype(
-                    AutoModel, self.repo_id, cache_dir=self._cache_dir, dtype=dtype, revision=self._revision
+                    AutoModel,
+                    self.repo_id,
+                    cache_dir=self._cache_dir,
+                    dtype=dtype,
+                    revision=self._revision,
+                    use_safetensors=True,
                 )
                 # Drop vision tower weights on CPU before moving text tower to VRAM.
                 if hasattr(model, "vision_model"):
@@ -319,7 +327,12 @@ class Siglip2Encoder:
                     proc_kwargs["revision"] = self._revision
                 processor = _from_pretrained_local_first(AutoProcessor, self.repo_id, **proc_kwargs)
                 model = _from_pretrained_with_dtype(
-                    AutoModel, self.repo_id, cache_dir=self._cache_dir, dtype=dtype, revision=self._revision
+                    AutoModel,
+                    self.repo_id,
+                    cache_dir=self._cache_dir,
+                    dtype=dtype,
+                    revision=self._revision,
+                    use_safetensors=True,
                 )
                 model.to(torch_device)
                 model.eval()

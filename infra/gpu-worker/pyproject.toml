@@ -7,13 +7,13 @@ dependencies = [
     "fastapi>=0.115.0,<1.0",
     "uvicorn[standard]>=0.34.0,<1.0",
     "pydantic>=2.10.0,<3.0",
-    "pillow>=11.1.0,<12.0",
+    "pillow>=13.0.0,<14.0",
     "numpy>=2.1.0,<3.0",
 ]
 
 [project.optional-dependencies]
 ml = [
-    "torch==2.7.1+cu126",
+    "torch==2.14.1+cu126",
     "transformers>=4.49.0,<6.0",
     "safetensors>=0.5.2,<1.0",
     "huggingface-hub>=0.28.0,<2.0",

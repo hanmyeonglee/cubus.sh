@@ -1,0 +1,2 @@
+include /etc/nginx/vhost.d/default_location;
+proxy_read_timeout 95s;

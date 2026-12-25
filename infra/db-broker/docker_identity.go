@@ -37,6 +37,8 @@ var (
 		"cloudflared": {},
 		"ops-agent":   {},
 		"ops_agent":   {},
+		"gpu-worker":  {},
+		"gpu_worker":  {},
 	}
 )
 

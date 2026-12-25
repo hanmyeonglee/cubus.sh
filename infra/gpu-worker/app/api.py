@@ -53,6 +53,7 @@ _logger = logging.getLogger(__name__)
 
 # Enforce pixel-bomb protection globally on Pillow as well as explicitly per decoded image.
 Image.MAX_IMAGE_PIXELS = MAX_IMAGE_PIXELS
+_ALLOWED_IMAGE_FORMATS: tuple[str, ...] = ("JPEG", "PNG", "WEBP")
 
 _POST_BODY_LIMITS: dict[str, int] = {
     "/v1/embed/text": MAX_TEXT_BODY_BYTES,
@@ -196,7 +197,7 @@ def decode_images_b64(images_b64: list[str]) -> list[Image.Image]:
         try:
             with warnings.catch_warnings():
                 warnings.simplefilter("error", Image.DecompressionBombWarning)
-                with Image.open(io.BytesIO(raw)) as img:
+                with Image.open(io.BytesIO(raw), formats=_ALLOWED_IMAGE_FORMATS) as img:
                     width, height = img.size
                     if width <= 0 or height <= 0:
                         raise PayloadDecodeError(f"images_b64[{idx}] has invalid dimensions.")

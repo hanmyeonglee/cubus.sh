@@ -1,3 +1,4 @@
+include /etc/nginx/vhost.d/default_location;
 proxy_buffering off;
 proxy_cache off;
 gzip off;

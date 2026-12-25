@@ -86,6 +86,8 @@ func TestNormalizeIdentifier(t *testing.T) {
 		{"db-broker", ErrForbiddenCaller},
 		{"nginx-proxy", ErrForbiddenCaller},
 		{"cloudflared", ErrForbiddenCaller},
+		{"gpu-worker", ErrForbiddenCaller},
+		{"gpu_worker", ErrForbiddenCaller},
 	}
 	for _, tc := range invalid {
 		got, err := NormalizeIdentifier(tc.name)

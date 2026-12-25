@@ -1,1 +1,2 @@
+include /etc/nginx/vhost.d/default_location;
 client_max_body_size 55m;

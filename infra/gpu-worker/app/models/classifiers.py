@@ -1003,12 +1003,14 @@ class BgeM3ZeroShotClassifier:
                     model = AutoModelForSequenceClassification.from_pretrained(
                         str(model_dir),
                         local_files_only=True,
+                        use_safetensors=True,
                         attn_implementation=attn_impl,
                     )
                 except TypeError:
                     model = AutoModelForSequenceClassification.from_pretrained(
                         str(model_dir),
                         local_files_only=True,
+                        use_safetensors=True,
                     )
 
                 active_cfg = getattr(model, "config", cfg)

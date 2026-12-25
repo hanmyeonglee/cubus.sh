@@ -136,12 +136,53 @@ def test_from_pretrained_local_first_prefers_cache_and_falls_back() -> None:
 
     class _V4Loader:
         @classmethod
-        def from_pretrained(cls, repo_id: str, *, cache_dir: str | None = None, torch_dtype: object = None, local_files_only: bool = False) -> str:
-            calls.append({"repo_id": repo_id, "cache_dir": cache_dir, "torch_dtype": torch_dtype, "local_files_only": local_files_only})
+        def from_pretrained(
+            cls,
+            repo_id: str,
+            *,
+            cache_dir: str | None = None,
+            torch_dtype: object = None,
+            local_files_only: bool = False,
+            use_safetensors: bool | None = None,
+        ) -> str:
+            calls.append(
+                {
+                    "repo_id": repo_id,
+                    "cache_dir": cache_dir,
+                    "torch_dtype": torch_dtype,
+                    "local_files_only": local_files_only,
+                    "use_safetensors": use_safetensors,
+                }
+            )
             return "v4-ok"
 
     assert _from_pretrained_with_dtype(_V4Loader, "laion/clap-htsat-unfused", cache_dir="/tmp", dtype="fp16") == "v4-ok"
-    assert calls == [{"repo_id": "laion/clap-htsat-unfused", "cache_dir": "/tmp", "torch_dtype": "fp16", "local_files_only": True}]
+    assert calls == [
+        {
+            "repo_id": "laion/clap-htsat-unfused",
+            "cache_dir": "/tmp",
+            "torch_dtype": "fp16",
+            "local_files_only": True,
+            "use_safetensors": None,
+        }
+    ]
+
+    calls.clear()
+    assert (
+        _from_pretrained_with_dtype(
+            _V4Loader, "google/siglip2-base-patch16-224", cache_dir="/tmp", dtype="fp16", use_safetensors=True
+        )
+        == "v4-ok"
+    )
+    assert calls == [
+        {
+            "repo_id": "google/siglip2-base-patch16-224",
+            "cache_dir": "/tmp",
+            "torch_dtype": "fp16",
+            "local_files_only": True,
+            "use_safetensors": True,
+        }
+    ]
 
     calls.clear()
 

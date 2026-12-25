@@ -8,12 +8,11 @@ x-logging: &default-logging
 
 services:
   nginx-proxy:
-    build:
-      context: ./config
-      dockerfile: nginx-proxy.Dockerfile
+    image: nginxproxy/nginx-proxy:1.11.9-alpine
     restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
     environment:
-      DEFAULT_ROOT: "404"
       LOG_FORMAT: >-
         {"time":"$$time_iso8601","host":"$$host","client_ip":"$$remote_addr","cf_connecting_ip":"$$http_cf_connecting_ip","xff":"$$http_x_forwarded_for","request":"$$request","status":$$status,"body_bytes_sent":$$body_bytes_sent,"request_time":$$request_time,"upstream_response_time":"$$upstream_response_time","upstream_addr":"$$upstream_addr","referer":"$$http_referer","user_agent":"$$http_user_agent","cf_ray":"$$http_cf_ray","request_id":"$$request_id"}
       LOG_JSON: "true"
@@ -209,8 +208,13 @@ services:
         ipv4_address: 172.31.0.2
 
   cloudflared:
-    image: cloudflare/cloudflared:2026.9.1
+    image: cloudflare/cloudflared:2026.12.2
     restart: unless-stopped
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
     command:
       - tunnel
       - --no-autoupdate
@@ -316,6 +320,7 @@ services:
       context: ./infra/gpu-worker
       dockerfile: Dockerfile
     restart: unless-stopped
+    read_only: true
     cap_drop:
       - ALL
     security_opt:
