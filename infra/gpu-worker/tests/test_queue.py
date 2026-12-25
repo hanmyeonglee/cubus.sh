@@ -51,16 +51,17 @@ async def test_priority_ordering_high_before_normal_before_low() -> None:
         t_low = asyncio.create_task(_track("low", "clap", "embed_audio_text", {"texts": ["a"]}, "low"))
         t_normal = asyncio.create_task(_track("normal", "siglip2", "embed_image_text", {"texts": ["b"]}, "normal"))
         t_high = asyncio.create_task(_track("high", "amber-150m", "classify", {"items": [{"text": "hi", "labels": ["a", "b"]}]}, "high"))
+        t_critical = asyncio.create_task(_track("critical", "siglip2", "embed_image_text", {"texts": ["c"]}, "critical"))
         await asyncio.sleep(0.02)
 
         bge.run_gate.set()
-        await asyncio.gather(first, t_low, t_normal, t_high)
+        await asyncio.gather(first, t_low, t_normal, t_high, t_critical)
 
-        assert order == ["high", "normal", "low"]
+        assert order == ["critical", "high", "normal", "low"]
         assert tracker.max_concurrent_loaded == 1
         snap = sched.status_snapshot()
-        assert snap["total_requests"] == 4
-        assert snap["total_swaps"] == 3
+        assert snap["total_requests"] == 5
+        assert snap["total_swaps"] == 4
     finally:
         await sched.stop()
 

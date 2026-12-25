@@ -7,7 +7,7 @@ from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-PriorityLevel = Literal["high", "normal", "low"]
+PriorityLevel = Literal["critical", "high", "normal", "low"]
 
 MAX_TEXT_EMBED_BATCH = 64
 MAX_TEXT_EMBED_CHARS = 32_768

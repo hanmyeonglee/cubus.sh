@@ -20,6 +20,7 @@ from app.schemas import PriorityLevel
 _logger = logging.getLogger(__name__)
 
 PRIORITY_VALUES: dict[PriorityLevel, int] = {
+    "critical": 200,
     "high": 100,
     "normal": 50,
     "low": 10,
@@ -159,7 +160,7 @@ class GpuScheduler:
         self._last_high_completed_at: float | None = None
         self._cooldown_model: str | None = None
         self._last_activity_at: float = self._clock()
-        self._affinity_streak: dict[int, int] = {100: 0, 50: 0, 10: 0}
+        self._affinity_streak: dict[int, int] = {200: 0, 100: 0, 50: 0, 10: 0}
 
         # Telemetry.
         self._total_requests: int = 0
@@ -716,7 +717,7 @@ class GpuScheduler:
                 if not j.future.done():
                     j.future.set_result(res)
 
-            if lead.priority == "high" and not adapter.is_subprocess and self._loaded_model == lead.model_id:
+            if lead.priority_value >= PRIORITY_VALUES["high"] and not adapter.is_subprocess and self._loaded_model == lead.model_id:
                 self._last_high_completed_at = self._clock()
                 self._cooldown_model = lead.model_id
         except Exception as exc:
